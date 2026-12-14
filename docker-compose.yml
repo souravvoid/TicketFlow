@@ -1,0 +1,56 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ticketflow-postgres
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=25", "-c", "effective_cache_size=256MB", "-c", "work_mem=4MB"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ticketflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ticketflow_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-ticketflow}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ticketflow} -d ${POSTGRES_DB:-ticketflow}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 512m
+
+  redis:
+    image: redis:7-alpine
+    container_name: ticketflow-redis
+    # noeviction: Redis must never evict seat-lock keys. When full, writes fail
+    # (503 path) instead of silently dropping a reservation. Lock data is tiny.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "${REDIS_PORT:-6380}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 256m
+
+  app:
+    build: .
+    profiles: ["app"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      TICKETFLOW_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ticketflow}:${POSTGRES_PASSWORD:-ticketflow_dev}@postgres:5432/${POSTGRES_DB:-ticketflow}
+      TICKETFLOW_REDIS_URL: redis://redis:6379/0
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    command: ["uv", "run", "--no-dev", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    mem_limit: 512m
+
+volumes:
+  postgres_data:
+  redis_data:

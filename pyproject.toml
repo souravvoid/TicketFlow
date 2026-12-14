@@ -1,0 +1,40 @@
+[project]
+name = "ticketflow"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.20.1",
+    "asyncpg>=0.32.0",
+    "fastapi[standard]>=0.168.0",
+    "pydantic-settings>=2.16.4",
+    "redis>=8.2.1",
+    "sqlalchemy>=2.1.10",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+# B008: FastAPI's Depends() in defaults is the documented idiom.
+# BLE001/S110: broad catches are deliberate at process boundaries
+# (lifespan, sweeper, WebSocket cleanup, event publishing) and are logged.
+ignore = ["B008", "BLE001", "S110"]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "locust>=2.48.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.7",
+]
