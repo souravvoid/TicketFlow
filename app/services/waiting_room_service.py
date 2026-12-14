@@ -6,6 +6,7 @@ the rest wait and poll their position. This is admission control for the
 UI/edge only — it never grants seat rights; Redis locks + PostgreSQL do.
 """
 
+import asyncio
 import time
 import uuid
 
@@ -16,12 +17,30 @@ from app.core.errors import ApiError
 from app.services.seat_service import get_show_or_404
 
 
+def _now() -> float:
+    return time.time()
+
+
+# Scores must increase in join order within this process. A wall-clock step
+# backwards (NTP, VM suspend) would otherwise give later joiners smaller
+# scores and wrong ranks. The guard keeps scores strictly increasing.
+_last_score = 0.0
+_score_lock = asyncio.Lock()
+
+
+async def _next_score() -> float:
+    global _last_score
+    async with _score_lock:
+        _last_score = max(_now(), _last_score + 0.001)
+        return _last_score
+
+
 def _key(show_id: uuid.UUID) -> str:
     return f"waiting:{show_id}"
 
 
 async def _prune(redis_client: aioredis.Redis, show_id: uuid.UUID, window_seconds: int) -> None:
-    cutoff = time.time() - window_seconds
+    cutoff = _now() - window_seconds
     await redis_client.zremrangebyscore(_key(show_id), "-inf", cutoff)
 
 
@@ -46,7 +65,7 @@ async def join_waiting_room(
     await get_show_or_404(db, show_id)
     try:
         await _prune(redis_client, show_id, window_seconds)
-        await redis_client.zadd(_key(show_id), {user_id: time.time()}, nx=True)
+        await redis_client.zadd(_key(show_id), {user_id: await _next_score()}, nx=True)
         return await _status(redis_client, show_id, user_id, capacity)
     except aioredis.RedisError as exc:
         raise ApiError(503, "REDIS_UNAVAILABLE", "Waiting room is temporarily unavailable.") from exc

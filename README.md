@@ -155,7 +155,7 @@ uv run pytest
 uv run ruff check app tests
 ```
 
-Expected: 36 tests pass. Concurrency tests cover 20 users racing for one
+Expected: 37 tests pass. Concurrency tests cover 20 users racing for one
 seat, all-or-nothing multi-seat holds, expiry before payment, concurrent
 confirm, duplicate webhooks, Redis outage, and the database uniqueness
 guard. See `docs/testing-strategy.md` and `docs/failure-scenarios.md`.

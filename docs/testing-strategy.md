@@ -65,6 +65,6 @@ Every race test also asserts `confirmed_seat_conflicts = 0`.
 - `tests/integration`: pass (including WebSocket snapshot + seat.held,
   waiting-room admission).
 - `tests/concurrency`: 12 passed.
-- Full suite: **36 passed**. Ruff: clean.
+- Full suite: **37 passed**. Ruff: clean.
 
 Reproduce with `uv run pytest` while the compose services are up.

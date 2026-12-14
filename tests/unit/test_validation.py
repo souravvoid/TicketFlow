@@ -54,6 +54,16 @@ def test_webhook_signature_valid_and_tamper_detected():
     assert not verify_webhook_signature("s3cret", body, None)
 
 
+async def test_waiting_room_scores_increase_even_if_clock_steps_back(monkeypatch):
+    from app.services import waiting_room_service as svc
+
+    times = iter([1000.0, 999.0, 0.5, 1000.0])
+    monkeypatch.setattr(svc, "_now", lambda: next(times))
+    monkeypatch.setattr(svc, "_last_score", 0.0)
+    scores = [await svc._next_score() for _ in range(4)]
+    assert scores == sorted(scores) and len(set(scores)) == 4
+
+
 def test_as_utc_handles_naive_datetimes():
     naive = datetime(2026, 1, 1, 12, 0, 0)
     aware = as_utc(naive)
