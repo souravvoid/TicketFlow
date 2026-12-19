@@ -154,3 +154,55 @@ async def expire_stale_holds(db: AsyncSession, events: EventService, limit: int 
             for label in hold.seat_labels:
                 await events.publish(hold.show_id, "seat.expired", label)
     return len(holds)
+
+
+async def reconcile_stale_holds(
+    db: AsyncSession, locks: SeatLockService, events: EventService, limit: int = 100
+) -> int:
+    """Expire ACTIVE rows whose Redis locks are gone or whose DB TTL has passed.
+
+    Uses FOR UPDATE SKIP LOCKED so multiple workers or repeated runs cannot
+    process the same row. Locks are only released after ownership is proven by
+    the Lua token check, so another user's lock is never touched. State is
+    committed before side effects; a commit failure leaves the row ACTIVE for
+    the next run.
+    """
+    result = await db.execute(
+        select(SeatHold)
+        .where(SeatHold.status == HoldStatus.ACTIVE.value)
+        .order_by(SeatHold.expires_at)
+        .limit(limit)
+        .with_for_update(skip_locked=True)
+    )
+    holds = list(result.scalars().all())
+    now = utcnow()
+    to_expire: list[tuple[SeatHold, bool]] = []
+    for hold in holds:
+        db_expired = as_utc(hold.expires_at) <= now
+        try:
+            owned = await locks.verify(str(hold.show_id), list(hold.seat_labels), hold.owner_token)
+        except SeatLockUnavailable:
+            continue  # Redis down: cannot prove loss, leave the hold ACTIVE
+        if not db_expired and owned:
+            continue  # valid active hold, preserve it
+        to_expire.append((hold, db_expired and owned))
+
+    if not to_expire:
+        return 0
+    try:
+        for hold, _ in to_expire:
+            hold.status = HoldStatus.EXPIRED.value
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+
+    for hold, release in to_expire:
+        if release:
+            try:
+                await locks.release(str(hold.show_id), list(hold.seat_labels), hold.owner_token)
+            except SeatLockUnavailable:
+                pass  # TTL will clear the key
+        for label in hold.seat_labels:
+            await events.publish(hold.show_id, "seat.expired", label)
+    return len(to_expire)

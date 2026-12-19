@@ -36,3 +36,26 @@ A release must never delete another user's lock.
 - (+) Remaining time comes from Redis TTL, never from the client clock.
 - (−) Redis is on the critical path. Down = 503 by design.
 - (−) Lua scripts must stay small and focused.
+
+## Trade-offs and known gaps
+
+- Redis and PostgreSQL do not share a transaction. After the Redis TTL expires
+  but before the database hold is touched, a second user can acquire the seat
+  while the first `seat_holds` row is still `ACTIVE`. The audit reproduced this.
+  Confirm still fails closed for the stale hold, and the partial unique index
+  prevents a double booking.
+- Redis data loss mid-hold leaves unconfirmable holds; they are not rebuilt
+  from PostgreSQL.
+- Client-supplied `X-User-Id` is not authentication.
+
+## Implementation references
+
+- `app/core/redis.py` — `ACQUIRE_LUA`, `RELEASE_LUA`, `VERIFY_LUA`,
+  `SeatLockService`, `make_redis_client`, `get_lock_service`.
+- `app/services/hold_service.py` — `create_hold`, `get_hold`, `release_hold`,
+  `expire_hold_if_needed`, `expire_stale_holds`.
+- `app/services/booking_service.py` — `_validate_hold_for_checkout` calls
+  `locks.verify()` before payment and finalisation.
+- `docker-compose.yml` — `noeviction` policy and 128 MB limit.
+- Tests: `tests/concurrency/test_concurrency.py` `test_01`-`test_05`,
+  `test_09`, `test_http_level_concurrent_holds`.

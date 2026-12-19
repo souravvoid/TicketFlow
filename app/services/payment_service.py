@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.errors import conflict
 from app.models.payment import IdempotencyRecord, Payment, PaymentStatus
 
 
@@ -22,6 +23,20 @@ def verify_webhook_signature(secret: str, raw_body: bytes, signature: str | None
 
 def request_hash(payload: dict) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def scoped_payment_key(user_id: str, key: str) -> str:
+    """Namespace a client key by user; payment keys must never be global."""
+    return f"payment:{user_id}:{key}"
+
+
+def assert_same_payload(record: IdempotencyRecord | None, expected_hash: str) -> None:
+    """A key may only be reused for a byte-identical canonical request."""
+    if record is not None and record.request_hash and record.request_hash != expected_hash:
+        raise conflict(
+            "IDEMPOTENCY_KEY_REUSE",
+            "Idempotency-Key was already used with a different request payload.",
+        )
 
 
 async def get_idempotency(
@@ -47,6 +62,10 @@ async def get_webhook_record(db: AsyncSession, event_id: str) -> IdempotencyReco
 async def get_payment_by_key(db: AsyncSession, idempotency_key: str) -> Payment | None:
     result = await db.execute(select(Payment).where(Payment.idempotency_key == idempotency_key))
     return result.scalar_one_or_none()
+
+
+async def get_payment_for_user(db: AsyncSession, user_id: str, key: str) -> Payment | None:
+    return await get_payment_by_key(db, scoped_payment_key(user_id, key))
 
 
 async def create_payment_attempt(
@@ -115,6 +134,7 @@ async def record_idempotency(
     resource_id: str | None = None,
     response_status: int | None = None,
     detail: str | None = None,
+    request_hash: str | None = None,
 ) -> IdempotencyRecord | None:
     """Insert a dedupe record. Returns the existing record if a concurrent
     writer won the race (unique constraint), else the new record. Caller must
@@ -123,6 +143,7 @@ async def record_idempotency(
         scope=scope,
         key=key,
         user_id=user_id,
+        request_hash=request_hash,
         provider_event_id=provider_event_id,
         resource_type=resource_type,
         resource_id=resource_id,

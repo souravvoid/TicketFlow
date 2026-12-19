@@ -1,5 +1,15 @@
 # Performance report (real measurements)
 
+> **Audit verification (19 Dec 2026):** the aggregated rows in the four CSV
+> files were recomputed directly and match the table below exactly (requests,
+> failures, req/s, p50, p95, p99 and max). Failure and exception CSVs are empty
+> in all four phases. Two caveats: (1) `*.csv` is git-ignored, so these files
+> are local evidence and are not committed; (2) the "holds won vs rejected"
+> counts and the `confirmed_seat_conflicts = 0` claim come from the written
+> report and manual SQL checks, not from a committed script reproducible from
+> the CSVs. Phases executed: 50, 100, 200 and 500 users. There was no 250-user
+> phase and no 2,000-user or 2,000-request test.
+
 Date: 14 Dec 2026. Machine: Fedora KDE, 8 GB RAM (7.4 GiB visible),
 12 threads, Docker daemon unavailable — services ran via rootless Podman
 (`DOCKER_HOST=unix:///run/user/1000/podman/podman.sock`) with the same

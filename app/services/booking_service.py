@@ -269,9 +269,15 @@ async def confirm_booking(
     hold_id: uuid.UUID,
     idempotency_key: str | None = None,
     scenario: str = "success",
+    request_hash: str | None = None,
 ) -> Booking:
+    if request_hash is None:
+        request_hash = payment_service.request_hash(
+            {"hold_id": str(hold_id), "payment_scenario": scenario}
+        )
     if idempotency_key:
         record = await payment_service.get_idempotency(db, "booking_confirm", idempotency_key, user_id)
+        payment_service.assert_same_payload(record, request_hash)
         if record is not None and record.resource_id:
             existing = await db.get(Booking, uuid.UUID(record.resource_id))
             if existing is not None:
@@ -294,10 +300,12 @@ async def confirm_booking(
         scenario=scenario, payment_idempotency_key=payment_key, settings=settings,
     )
     if idempotency_key:
-        await payment_service.record_idempotency(
+        record = await payment_service.record_idempotency(
             db, scope="booking_confirm", key=idempotency_key, user_id=user_id,
             resource_type="booking", resource_id=str(booking.id), response_status=201,
+            request_hash=request_hash,
         )
+        payment_service.assert_same_payload(record, request_hash)
     await db.refresh(booking)
     return booking
 
@@ -315,13 +323,47 @@ async def create_payment(
     currency: str,
     scenario: str,
     idempotency_key: str | None,
+    request_hash: str | None = None,
 ) -> Payment:
     """POST /payments. With a booking/hold it drives the same finalise path as
     confirm; standalone (amount only) it records a provider attempt only."""
+    if request_hash is None:
+        request_hash = payment_service.request_hash(
+            {
+                "booking_id": str(booking_id) if booking_id is not None else None,
+                "hold_id": str(hold_id) if hold_id is not None else None,
+                "amount_cents": amount_cents,
+                "currency": currency,
+                "payment_scenario": scenario,
+            }
+        )
+
+    async def finish(payment: Payment) -> Payment:
+        if not idempotency_key:
+            return payment
+        payment_id = str(payment.id)  # capture before a possible rollback expires attributes
+        record = await payment_service.record_idempotency(
+            db, scope="payment", key=idempotency_key, user_id=user_id,
+            resource_type="payment", resource_id=payment_id, response_status=201,
+            request_hash=request_hash,
+        )
+        payment_service.assert_same_payload(record, request_hash)
+        if record is not None and record.resource_id and record.resource_id != payment_id:
+            # A concurrent request with the same key won; return its payment.
+            winner = await db.get(Payment, uuid.UUID(record.resource_id))
+            if winner is not None:
+                await db.refresh(winner)
+                return winner
+        await db.refresh(payment)
+        return payment
+
     if idempotency_key:
-        existing = await payment_service.get_payment_by_key(db, idempotency_key)
-        if existing is not None:
-            return existing
+        record = await payment_service.get_idempotency(db, "payment", idempotency_key, user_id)
+        payment_service.assert_same_payload(record, request_hash)
+        if record is not None and record.resource_id:
+            existing = await db.get(Payment, uuid.UUID(record.resource_id))
+            if existing is not None:
+                return existing
     booking: Booking | None = None
     hold: SeatHold | None = None
     seats: list[Seat] = []
@@ -348,25 +390,26 @@ async def create_payment(
         booking = None
 
     amount = amount_cents if amount_cents is not None else booking.total_amount_cents
+    payment_key = payment_service.scoped_payment_key(user_id, idempotency_key) if idempotency_key else None
     payment = await payment_service.create_payment_attempt(
         db, booking_id=booking.id if booking else None, hold_id=hold.id if hold else None,
-        amount_cents=amount, currency=currency, idempotency_key=idempotency_key,
+        amount_cents=amount, currency=currency, idempotency_key=payment_key,
     )
     if payment.status == PaymentStatus.PENDING.value and payment.failure_reason != "provider_timeout":
         await payment_service.apply_mock_scenario(db, payment, scenario)
     if booking is None:
-        return payment
+        return await finish(payment)
     if payment.status == PaymentStatus.FAILED.value:
         if booking.status == BookingStatus.PENDING_PAYMENT.value:
             booking.status = BookingStatus.PAYMENT_FAILED.value
             booking.failure_reason = payment.failure_reason
             await db.commit()
             await db.refresh(payment)
-        return payment
+        return await finish(payment)
     if payment.status == PaymentStatus.PENDING.value:
-        return payment
+        return await finish(payment)
     if booking.status == BookingStatus.CONFIRMED.value or hold is None:
-        return payment
+        return await finish(payment)
     # Paid booking awaiting finalisation (e.g. retry after timeout scenario).
     booking_id, payment_id = booking.id, payment.id
     show_id_str, labels, token = str(hold.show_id), list(hold.seat_labels), hold.owner_token
@@ -382,7 +425,7 @@ async def create_payment(
     await _release_locks_quietly(locks, show_id_str, labels, token)
     await _publish_confirmed(events, show_id_str, labels)
     await db.refresh(payment)
-    return payment
+    return await finish(payment)
 
 
 async def cancel_booking(

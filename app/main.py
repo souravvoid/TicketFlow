@@ -27,7 +27,7 @@ from app.core.redis import SeatLockService, make_redis_client
 from app.core.seed import seed_demo_data
 from app.schemas.system import HealthOut, ReadyOut
 from app.services.event_service import EventService
-from app.services.hold_service import expire_stale_holds
+from app.services.hold_service import reconcile_stale_holds
 from app.websocket.seats import manager as ws_manager
 from app.websocket.seats import router as websocket_router
 
@@ -42,7 +42,7 @@ async def _sweeper(app: FastAPI) -> None:
         await asyncio.sleep(interval)
         try:
             async with app.state.session_factory() as db:
-                await expire_stale_holds(db, app.state.event_service)
+                await reconcile_stale_holds(db, app.state.lock_service, app.state.event_service)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
